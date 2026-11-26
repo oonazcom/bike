@@ -1,3 +1,4 @@
+<!DOCTYPE html>
 <meta charset="utf-8">
 <title>페달 계기판</title>
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -250,6 +251,10 @@ details ul{margin:8px 0 0;padding-left:20px;color:var(--muted);font-size:14px}
       <label for="wheel">바퀴 둘레(CSC 센서용)</label><input type="number" id="wheel" min="1000" max="2500" value="2105"><span style="color:var(--muted)">mm</span>
     </div>
     <div class="settings">
+      <label for="spdMode">속도·거리 계산</label><select id="spdMode"><option value="power">파워로 계산 (즈위프트 방식, 평지)</option><option value="bike">자전거가 보낸 값 그대로</option></select><span></span>
+    </div>
+    <div style="font-size:12px;color:var(--muted)" id="rawNote">자전거가 보낸 값: 연결 전</div>
+    <div class="settings">
       <label for="wt">체중</label><input type="number" id="wt" min="30" max="200" step="0.1" placeholder="입력"><span style="color:var(--muted)">kg</span>
       <label for="age">나이(만)</label><input type="number" id="age" min="10" max="100" placeholder="입력"><span style="color:var(--muted)">세</span>
       <label for="sex">성별</label><select id="sex"><option value="m">남</option><option value="f">여</option></select>
@@ -310,7 +315,7 @@ const $=id=>document.getElementById(id);
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},
           set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 
-const live={power:0,cad:0,spd:0,hr:null,res:null,devDist:null,last:0,hrLast:0,src:null};
+const live={power:0,cad:0,spd:0,devSpd:0,hr:null,res:null,devDist:null,last:0,hrLast:0,src:null};
 const ride={state:'idle',hrKcal:0,elapsed:0,dist:0,kj:0,sumP:0,sumC:0,nC:0,sumH:0,nH:0,maxP:0,devDist0:null,samples:[],started:null};
 let trace=[]; // {p,c,h}
 let showingExample=true;
@@ -357,7 +362,7 @@ function parseHR(dv){const f=dv.getUint8(0);return f&1?dv.getUint16(1,true):dv.g
 function apply(r){
   if(r.power!=null)live.power=Math.max(0,r.power);
   if(r.cad!=null)live.cad=r.cad;
-  if(r.spd!=null)live.spd=r.spd;
+  if(r.spd!=null){live.devSpd=r.spd;if(!usePowerSpd())live.spd=r.spd}
   if(r.res!=null)live.res=r.res;
   if(r.dist!=null)live.devDist=r.dist;
   if(r.hr!=null&&r.hr>0&&!hrDev){live.hr=r.hr;live.hrLast=Date.now()}
@@ -593,16 +598,26 @@ function hrKcalPerMin(hr){
 }
 function hrKcalText(){return !hrReady()?'심박 기준: 설정에 체중·나이 입력':!ride.nH?'심박 기준: 심박계 연결 필요':'심박 기준 '+Math.round(ride.hrKcal)+' kcal'}
 
+// ---------- speed from power ----------
+/* HL-108A sends a speed/distance that doesn't match how hard you ride, so by default speed comes from power on a flat road (like Zwift):
+   P = v·(Crr·m·g) + ½·ρ·CdA·v³, with rider weight + 9 kg bike, CdA 0.32 m², Crr 0.004, ρ 1.225. */
+let spdMode=LS.get('spdMode','power');$('spdMode').value=spdMode;
+$('spdMode').addEventListener('change',e=>{spdMode=e.target.value;LS.set('spdMode',spdMode);if(!usePowerSpd())live.spd=live.devSpd});
+function usePowerSpd(){return spdMode==='power'&&live.src!=='CSC'}
+function powerToKmh(P){if(!(P>0))return 0;const m=(body.wt>0?body.wt:70)+9,a=0.5*1.225*0.32,b=0.004*m*9.81;let v=8;
+  for(let i=0;i<30;i++){const f=a*v*v*v+b*v-P,d=3*a*v*v+b;v-=f/d;if(v<0.1)v=0.1}return v*3.6}
 // ---------- 1s tick ----------
 setInterval(()=>{
   const now=Date.now();
-  if(now-live.last>3000&&!demoTimer){live.power=0;live.cad=0;live.spd=0}
+  if(now-live.last>3000&&!demoTimer){live.power=0;live.cad=0;live.spd=0;live.devSpd=0}
+  if(usePowerSpd()){const tgt=powerToKmh(live.power);live.spd=live.power>0?live.spd+(tgt-live.spd)*0.35:live.spd*0.8;if(live.spd<0.5)live.spd=0}
+  $('rawNote').textContent=live.src?`자전거가 보낸 값: 속도 ${live.devSpd.toFixed(1)} km/h${live.devDist!=null?` · 누적 거리 ${live.devDist} m`:''}`:'자전거가 보낸 값: 연결 전';
   if(live.hr!=null&&now-live.hrLast>5000)live.hr=null;
   powBuf.push(live.power);if(powBuf.length>3)powBuf.shift();
   if(ride.state==='run'){
     ride.elapsed++;
     let add=null;
-    if(live.src==='FTMS'&&live.devDist!=null&&bikeDev){
+    if(!usePowerSpd()&&live.src==='FTMS'&&live.devDist!=null&&bikeDev){
       if(ride.lastDev!=null){const d=live.devDist-ride.lastDev;if(d>=0&&d<60)add=d}
       ride.lastDev=live.devDist}
     ride.dist+=add!=null?add:live.spd/3.6;
